@@ -2,10 +2,13 @@
 import asyncio
 import os
 import traceback
+import sys
+from pathlib import Path
 
 import certifi
 from dotenv import load_dotenv
 from langchain_mcp_adapters.client import MultiServerMCPClient
+
 
 # =====================================================
 # ENVIRONMENT
@@ -21,10 +24,9 @@ TAVILY_API_KEY = os.getenv("TAVILY_API_KEY")
 
 # =====================================================
 # MCP CLIENT
-# AviationStack MCP removed because its connection
-# closes during initialization.
+# Both Tavily and Weather use remote HTTP transport.
+# No Node.js or npx required.
 # =====================================================
-
 client = MultiServerMCPClient(
     {
         "tavily": {
@@ -37,15 +39,22 @@ client = MultiServerMCPClient(
 
         "weather": {
             "transport": "stdio",
-            "command": "npx",
+            "command": sys.executable,
             "args": [
-                "-y",
-                "@open-mcp/open-weather",
+                str(
+                    Path(__file__).resolve().parent
+                    / "weather_server.py"
+                )
             ],
+            "env": {
+                "OPENWEATHER_API_KEY": os.getenv(
+                    "OPENWEATHER_API_KEY", ""
+                ),
+                "SSL_CERT_FILE": certifi.where()
+            }
         },
     }
 )
-
 
 # =====================================================
 # AVIATION REFERENCE DATA (FALLBACK)
@@ -53,31 +62,68 @@ client = MultiServerMCPClient(
 # =====================================================
 
 AIRPORTS = [
-    {"city": "Delhi", "iata": "DEL",
-     "airport": "Indira Gandhi International Airport"},
-    {"city": "Mumbai", "iata": "BOM",
-     "airport": "Chhatrapati Shivaji Maharaj International Airport"},
-    {"city": "Bengaluru", "iata": "BLR",
-     "airport": "Kempegowda International Airport"},
-    {"city": "Dubai", "iata": "DXB",
-     "airport": "Dubai International Airport"},
-    {"city": "Tokyo", "iata": "HND",
-     "airport": "Haneda Airport"},
-    {"city": "Tokyo", "iata": "NRT",
-     "airport": "Narita International Airport"},
-    {"city": "Bangkok", "iata": "BKK",
-     "airport": "Suvarnabhumi Airport"},
-    {"city": "Singapore", "iata": "SIN",
-     "airport": "Singapore Changi Airport"},
-    {"city": "London", "iata": "LHR",
-     "airport": "Heathrow Airport"},
-    {"city": "Paris", "iata": "CDG",
-     "airport": "Charles de Gaulle Airport"},
-    {"city": "New York", "iata": "JFK",
-     "airport": "John F. Kennedy International Airport"},
-    {"city": "Doha", "iata": "DOH",
-     "airport": "Hamad International Airport"},
+    {
+        "city": "Delhi",
+        "iata": "DEL",
+        "airport": "Indira Gandhi International Airport"
+    },
+    {
+        "city": "Mumbai",
+        "iata": "BOM",
+        "airport": "Chhatrapati Shivaji Maharaj International Airport"
+    },
+    {
+        "city": "Bengaluru",
+        "iata": "BLR",
+        "airport": "Kempegowda International Airport"
+    },
+    {
+        "city": "Dubai",
+        "iata": "DXB",
+        "airport": "Dubai International Airport"
+    },
+    {
+        "city": "Tokyo",
+        "iata": "HND",
+        "airport": "Haneda Airport"
+    },
+    {
+        "city": "Tokyo",
+        "iata": "NRT",
+        "airport": "Narita International Airport"
+    },
+    {
+        "city": "Bangkok",
+        "iata": "BKK",
+        "airport": "Suvarnabhumi Airport"
+    },
+    {
+        "city": "Singapore",
+        "iata": "SIN",
+        "airport": "Changi Airport"
+    },
+    {
+        "city": "London",
+        "iata": "LHR",
+        "airport": "Heathrow Airport"
+    },
+    {
+        "city": "Paris",
+        "iata": "CDG",
+        "airport": "Charles de Gaulle Airport"
+    },
+    {
+        "city": "New York",
+        "iata": "JFK",
+        "airport": "John F. Kennedy International Airport"
+    },
+    {
+        "city": "Doha",
+        "iata": "DOH",
+        "airport": "Hamad International Airport"
+    },
 ]
+
 
 AIRLINES = [
     "Air India",
@@ -126,6 +172,7 @@ async def initialize_mcp(server_name=None):
 # =====================================================
 
 async def run_tavily_search(query):
+
     tools = await initialize_mcp("tavily")
 
     search_tool = next(
@@ -155,6 +202,7 @@ async def aviation_mcp_call(
     tool_name: str,
     tool_args: dict = None,
 ):
+
     if tool_name == "list_airports":
         return {
             "source": "Static airport reference",
@@ -182,12 +230,14 @@ async def aviation_mcp_call(
 
 # =====================================================
 # WEATHER MCP
+# Uses hosted Streamable HTTP server.
 # =====================================================
 
 async def weather_mcp_call(
     tool_name: str,
     tool_args: dict = None,
 ):
+
     tools = await initialize_mcp("weather")
 
     weather_tool = next(
@@ -213,12 +263,15 @@ async def weather_mcp_call(
 # =====================================================
 
 async def test_servers():
+
     print("\n========== MCP SERVER TEST ==========")
 
     for name in ["tavily", "weather"]:
+
         print(f"\nTesting {name}...", flush=True)
 
         try:
+
             tools = await asyncio.wait_for(
                 initialize_mcp(name),
                 timeout=60,
@@ -230,12 +283,14 @@ async def test_servers():
                 print(f" - {tool.name}")
 
         except Exception as error:
+
             print(f"FAILED: {name}")
             traceback.print_exception(error)
 
     print("\nTesting Aviation fallback...")
 
     try:
+
         airports = await aviation_mcp_call(
             "list_airports"
         )
@@ -247,23 +302,31 @@ async def test_servers():
         print(
             "SUCCESS: Aviation reference data"
         )
+
         print(
             "Airports:",
             len(airports["airports"])
         )
+
         print(
             "Airlines:",
             len(airlines["airlines"])
         )
 
     except Exception as error:
+
         print("FAILED: Aviation fallback")
         traceback.print_exception(error)
 
     print("\n========== TEST FINISHED ==========")
 
 
+# =====================================================
+# GET ALL MCP TOOLS
+# =====================================================
+
 async def get_tools():
+
     return await initialize_mcp()
 
 
@@ -272,4 +335,5 @@ async def get_tools():
 # =====================================================
 
 if __name__ == "__main__":
+
     asyncio.run(test_servers())

@@ -4,6 +4,7 @@ import re
 import uuid
 import asyncio
 import operator
+from threading import Lock
 
 from dotenv import load_dotenv
 
@@ -61,7 +62,8 @@ def get_database_url():
 
 llm = ChatGroq(
     model="openai/gpt-oss-20b",
-    api_key=os.getenv("GROQ_API_KEY")
+    api_key=os.getenv("GROQ_API_KEY"),
+    max_tokens=1500
 )
 
 
@@ -471,7 +473,7 @@ Do not return any explanation.
         )
     )
 
-    weather_data = str(weather_data)[:12000]
+    weather_data = str(weather_data)[:5500]
 
     # --------------------------------------------------------
     # Weather LLM
@@ -587,15 +589,15 @@ USER QUERY:
 
 FLIGHT INFORMATION:
 
-{state["flight_result"][:3000]}
+{state["flight_result"][:2000]}
 
 HOTEL INFORMATION:
 
-{state["hotel_result"][:4000]}
+{str(state["hotel_result"])[:3000]}
 
 WEATHER INFORMATION:
 
-{state["weather_result"][:4000]}
+{state["weather_result"][:2500]}
 
 Create a practical, budget-friendly and easy-to-follow itinerary.
 
@@ -668,19 +670,19 @@ USER QUERY:
 
 ================ FLIGHT INFORMATION ================
 
-{state.get("flight_result", "No flight information available.")}
+{str(state.get("flight_result", "No flight information available."))[:2000]}
 
 ================ HOTEL INFORMATION =================
 
-{state.get("hotel_result", "No hotel information available.")}
+{str(state.get("hotel_result", "No hotel information available."))[:2500]}
 
 ================ WEATHER INFORMATION ===============
 
-{state.get("weather_result", "No weather information available.")}
+{str(state.get("weather_result", "No weather information available."))[:2200]}
 
 ================ ITINERARY ==========================
 
-{state.get("itinerary", "No itinerary information available.")}
+{str(state.get("itinerary", "No itinerary information available."))[:3000]}
 
 IMPORTANT:
 
@@ -791,7 +793,7 @@ IMPORTANT RULES:
         HumanMessage(
             content=summary_prompt
         )
-    ])
+    ], max_tokens=1800)
 
     return {
         "messages": [
@@ -1084,24 +1086,19 @@ graph.add_edge(
 # POSTGRES CHECKPOINTER
 # ============================================================
 
-DATABASE_URL = get_database_url()
+# Connect only when a travel request arrives. Each request owns its
+# connection, which stays open until the graph has finished executing.
+_database_ready = False
+_database_lock = Lock()
 
 
-cunn = psycopg.connect(
-    DATABASE_URL,
-    autocommit=True,
-    row_factory=dict_row
-)
+def ensure_database_ready(checkpointer):
+    global _database_ready
 
-
-checkpointer = PostgresSaver(cunn)
-
-checkpointer.setup()
-
-
-travel_graph = graph.compile(
-    checkpointer=checkpointer
-)
+    with _database_lock:
+        if not _database_ready:
+            checkpointer.setup()
+            _database_ready = True
 
 
 # ============================================================
@@ -1125,37 +1122,47 @@ def run_travel_agent(
     }
 
 
-    result = travel_graph.invoke(
+    with psycopg.connect(
+        get_database_url(),
+        autocommit=True,
+        row_factory=dict_row,
+        prepare_threshold=0,
+        connect_timeout=15,
+    ) as conn:
+        checkpointer = PostgresSaver(conn)
+        ensure_database_ready(checkpointer)
+        travel_graph = graph.compile(checkpointer=checkpointer)
 
-        {
+        result = travel_graph.invoke(
 
-            "messages": [
-                HumanMessage(
-                    content=user_query
-                )
-            ],
+            {
 
-            "user_query": user_query,
+                "messages": [
+                    HumanMessage(
+                        content=user_query
+                    )
+                ],
 
-            "flight_result": "",
+                "user_query": user_query,
 
-            "hotel_result": "",
+                "flight_result": "",
 
-            "weather_result": "",
+                "hotel_result": "",
 
-            "itinerary": "",
+                "weather_result": "",
 
-            "llm_calls": 0,
+                "itinerary": "",
 
-            "guardrail_accept": False,
+                "llm_calls": 0,
 
-            "guardrail_reason": ""
+                "guardrail_accept": False,
 
-        },
+                "guardrail_reason": ""
 
-        config=config
-    )
+            },
 
+            config=config
+        )
 
     final_result = result["messages"][-1].content
 
